@@ -1,0 +1,10 @@
+{
+  "name": "youtube-uploader",
+  "private": true,
+  "scripts": {
+    "start": "node yt2.js"
+  },
+  "dependencies": {
+    "googleapis": "^148.0.0"
+  }
+}
