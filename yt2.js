@@ -105,6 +105,23 @@ function loadToken() {
   return JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
 }
 
+function formatApiError(err) {
+  const apiError = err?.response?.data?.error;
+  if (apiError) {
+    const parts = [];
+    const status = err.response?.status;
+    if (status) parts.push(`HTTP ${status}`);
+    if (apiError.message) parts.push(apiError.message);
+    if (apiError.errors?.length) {
+      parts.push(
+        apiError.errors.map((e) => `${e.reason}: ${e.message}`).join('; '),
+      );
+    }
+    return parts.join(' — ');
+  }
+  return err?.message || String(err);
+}
+
 function openBrowser(url) {
   const command =
     process.platform === 'win32'
@@ -422,7 +439,7 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+      const message = formatApiError(err);
   console.error('>>> Error:', err.message);
   process.exit(1);
 });
