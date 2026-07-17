@@ -439,7 +439,8 @@ async function main() {
   }
 }
 
-      const message = formatApiError(err);
-  console.error('>>> Error:', err.message);
+main().catch((err) => {
+  const message = formatApiError(err);
+  console.error('>>> Error:', message);
   process.exit(1);
 });
