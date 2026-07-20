@@ -105,21 +105,87 @@ function loadToken() {
   return JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
 }
 
-function formatApiError(err) {
-  const apiError = err?.response?.data?.error;
-  if (apiError) {
-    const parts = [];
-    const status = err.response?.status;
-    if (status) parts.push(`HTTP ${status}`);
-    if (apiError.message) parts.push(apiError.message);
-    if (apiError.errors?.length) {
-      parts.push(
-        apiError.errors.map((e) => `${e.reason}: ${e.message}`).join('; '),
-      );
-    }
-    return parts.join(' — ');
+function clearToken() {
+  if (fs.existsSync(TOKEN_PATH)) {
+    fs.unlinkSync(TOKEN_PATH);
   }
-  return err?.message || String(err);
+}
+
+function isInvalidGrantError(err) {
+  const data = err?.response?.data;
+  if (data?.error === 'invalid_grant') return true;
+  if (typeof data?.error === 'string' && data.error.includes('invalid_grant')) return true;
+  if (typeof data?.error_description === 'string' && data.error_description.includes('invalid_grant')) {
+    return true;
+  }
+  return typeof err?.message === 'string' && err.message.includes('invalid_grant');
+}
+
+function formatApiError(err) {
+  const parts = [];
+  const status = err?.response?.status;
+  if (status) parts.push(`HTTP ${status}`);
+
+  const data = err?.response?.data;
+  const apiError = data && typeof data === 'object' ? data.error ?? data : null;
+
+  if (typeof data === 'string' && data.trim()) {
+    parts.push(data.trim());
+  } else if (apiError) {
+    if (typeof apiError === 'string') {
+      parts.push(apiError);
+    } else {
+      if (apiError.message) parts.push(apiError.message);
+      if (apiError.status) parts.push(`(${apiError.status})`);
+      if (apiError.errors?.length) {
+        parts.push(
+          apiError.errors
+            .map((e) => [e.reason, e.message].filter(Boolean).join(': '))
+            .join('; '),
+        );
+      }
+    }
+  }
+
+  if (parts.length <= 1 && data && typeof data === 'object') {
+    const serialized = JSON.stringify(data);
+    if (serialized !== '{}' && serialized !== '{"error":{}}') {
+      parts.push(serialized);
+    }
+  }
+
+  if (
+    parts.length <= 1 &&
+    err?.message &&
+    !/^Request failed with status code \d+$/.test(err.message)
+  ) {
+    parts.push(err.message);
+  }
+
+  return parts.length > 0 ? parts.join(' — ') : String(err);
+}
+
+function attachTokenRefreshHandler(oauth2Client) {
+  oauth2Client.on('tokens', (tokens) => {
+    const existing = loadToken() || {};
+    saveToken({ ...existing, ...tokens });
+  });
+}
+
+async function ensureYouTubeChannel(youtube) {
+  const response = await youtube.channels.list({
+    part: ['snippet'],
+    mine: true,
+  });
+
+  const channel = response.data.items?.[0];
+  if (!channel) {
+    throw new Error(
+      'No YouTube channel found for this Google account. Create one at https://www.youtube.com before uploading.',
+    );
+  }
+
+  return channel;
 }
 
 function openBrowser(url) {
@@ -222,12 +288,26 @@ async function authorize(oauth2Client) {
   const existingToken = loadToken();
   if (existingToken) {
     oauth2Client.setCredentials(existingToken);
-    return oauth2Client;
+    attachTokenRefreshHandler(oauth2Client);
+
+    try {
+      await oauth2Client.getAccessToken();
+      return oauth2Client;
+    } catch (err) {
+      if (!isInvalidGrantError(err)) {
+        throw err;
+      }
+
+      console.log('>>> Saved Google authorization has expired. Signing in again...');
+      clearToken();
+      oauth2Client.setCredentials({});
+    }
   }
 
   const code = await getAuthCodeViaLocalServer(oauth2Client);
   const { tokens } = await oauth2Client.getToken(code);
   oauth2Client.setCredentials(tokens);
+  attachTokenRefreshHandler(oauth2Client);
   saveToken(tokens);
   return oauth2Client;
 }
@@ -377,6 +457,9 @@ async function main() {
 
   const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
 
+  const channel = await ensureYouTubeChannel(youtube);
+  console.log(`>>> Using channel "${channel.snippet?.title || channel.id}"`);
+
   console.log(`>>> Creating playlist "${folderName}"...`);
   const playlist = await createPlaylist(youtube, folderName);
   const playlistId = playlist.id;
@@ -442,5 +525,21 @@ async function main() {
 main().catch((err) => {
   const message = formatApiError(err);
   console.error('>>> Error:', message);
+
+  const reasons = err?.response?.data?.error?.errors?.map((e) => e.reason) || [];
+  if (isInvalidGrantError(err)) {
+    console.error(
+      '>>> Google authorization expired or was revoked. Run the script again to sign in in your browser.',
+    );
+  } else if (reasons.includes('maxPlaylistExceeded')) {
+    console.error(
+      '>>> Your channel has reached YouTube\'s playlist limit. Delete unused playlists in YouTube Studio, then try again.',
+    );
+  } else if (err?.response?.status === 403) {
+    console.error(
+      '>>> If this persists, delete token.json in the project folder and run the script again to re-authorize.',
+    );
+  }
+
   process.exit(1);
 });
