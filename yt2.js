@@ -323,6 +323,54 @@ async function createPlaylist(youtube, title) {
   return response.data;
 }
 
+function extractPlaylistId(input) {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Playlist ID is required.');
+  }
+
+  if (trimmed.includes('list=')) {
+    const url = trimmed.startsWith('http') ? new URL(trimmed) : new URL(trimmed, 'https://www.youtube.com');
+    const playlistId = url.searchParams.get('list');
+    if (!playlistId) {
+      throw new Error('Could not find playlist ID in the pasted URL.');
+    }
+    return playlistId;
+  }
+
+  return trimmed;
+}
+
+async function getPlaylist(youtube, playlistId) {
+  const response = await youtube.playlists.list({
+    part: ['snippet'],
+    id: [playlistId],
+  });
+
+  const playlist = response.data.items?.[0];
+  if (!playlist) {
+    throw new Error(`Playlist not found: ${playlistId}`);
+  }
+
+  return playlist;
+}
+
+async function resolvePlaylist(youtube, folderName) {
+  const input = await prompt(
+    `Playlist (Enter = create "${folderName}", or paste an existing playlist ID):\n`,
+  );
+
+  if (!input) {
+    console.log(`>>> Creating playlist "${folderName}"...`);
+    return createPlaylist(youtube, folderName);
+  }
+
+  const playlistId = extractPlaylistId(input);
+  const playlist = await getPlaylist(youtube, playlistId);
+  console.log(`>>> Using existing playlist "${playlist.snippet?.title || playlist.id}"`);
+  return playlist;
+}
+
 function getMimeType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   return MIME_TYPES[ext] || 'video/*';
@@ -460,8 +508,7 @@ async function main() {
   const channel = await ensureYouTubeChannel(youtube);
   console.log(`>>> Using channel "${channel.snippet?.title || channel.id}"`);
 
-  console.log(`>>> Creating playlist "${folderName}"...`);
-  const playlist = await createPlaylist(youtube, folderName);
+  const playlist = await resolvePlaylist(youtube, folderName);
   const playlistId = playlist.id;
   const playlistUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
 
