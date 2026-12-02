@@ -5,6 +5,6 @@
     "start": "node yt2.js"
   },
   "dependencies": {
-    "googleapis": "^148.0.0"
+    "googleapis": "^173.0.0"
   }
 }
